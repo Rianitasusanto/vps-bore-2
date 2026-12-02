@@ -1,4 +1,4 @@
-name: RDP Windows Tunnel 2
+name: RDP Windows Tunnel 2 (Tailscale)
 
 on:
   workflow_dispatch:
@@ -23,17 +23,14 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Download and Extract Bore
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -Uri "https://github.com/ekzhang/bore/releases/download/v0.5.2/bore-v0.5.2-x86_64-pc-windows-msvc.zip" -OutFile bore.zip
-          Expand-Archive bore.zip -DestinationPath bore -Force
-
       - name: Enable RDP + Create Admin User
         shell: pwsh
         run: |
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 2
+
           $pass = ConvertTo-SecureString "WindowsRDP2026@" -AsPlainText -Force
           New-LocalUser "admin" -Password $pass -FullName "admin" -PasswordNeverExpires
           Add-LocalGroupMember -Group "Remote Desktop Users" -Member "admin"
@@ -46,6 +43,7 @@ jobs:
           if (!(Test-Path $tsPath)) { New-Item -Path $tsPath -Force }
           Set-ItemProperty -Path $tsPath -Name "fEnableVirtualizedGraphics" -Value 1 -Type DWord
           Set-ItemProperty -Path $tsPath -Name "MinFrameRate" -Value 120 -Type DWord
+          Restart-Service -Name "TermService" -Force
 
       - name: Install FileZilla & Tools
         shell: pwsh
@@ -55,7 +53,7 @@ jobs:
           $downUrl = "https://www.dropbox.com/scl/fi/s4h2cp5he09gz2z3aoo5r/AutoDownloader.exe?rlkey=lntuysb790s6gg7ywgi66lvrx&st=nob074sf&dl=1"
           Invoke-WebRequest -Uri $downUrl -OutFile "C:\Users\Public\Desktop\AutoDownloader.exe" -UserAgent "Mozilla/5.0"
 
-          $adobeUrl = "https://auth.services.adobe.com/en_US/index.html?callback=https%3A%2F%2Fims-na1.adobelogin.com%2Fims%2Fadobeid%2FAdobeStockContributor1%2FAdobeID%2Fcode%3Fredirect_uri%3Dhttps%253A%252F%252Fcontributor.stock.adobe.com%252F%253Fisa0%253D1%26code_challenge_method%3Dplain%26use_ms_for_expiry%3Dtrue&client_id=AdobeStockContributor1&scope=AdobeID%2Copenid%2Ccreative_cloud%2Ccreative_sdk%2Ccc_private%2Cgnav%2Csao.stock%2Cadditional_info.address.mail_to%2Cadditional_info.roles%2Cread_organizations%2Cread_pc.stock%2Csao.cce_private%2Cpps.read%2Csecurity_phone.status.r%2Cportfolio.sdk.import&relay=681b1aaa-4524-429d-a843-bd82c376f9b6&locale=en_US&flow_type=code&dctx_id=v%3A2%2Cs%2Cad62dff0-679d-11f0-ae3d-077325bce27&idp_flow_type=login&ab_test=welcome-back&s_p=google%2Cfacebook&response_type=code&code_challenge_method=plain&redirect_uri=https%3A%2F%2Fcontributor.stock.adobe.com%2F%3Fisa0%3D1&use_ms_for_expiry=true#/"
+          $adobeUrl = "https://auth.services.adobe.com/en_US/index.html?callback=https%3A%2F%2Fims-na1.adobelogin.com%2Fims%2Fadobeid%2FAdobeStockContributor1%2FAdobeID%2Fcode%3Fredirect_uri%3Dhttps%253A%252F%252Fcontributor.stock.adobe.com%252F%253Fisa0%253D1%26code_challenge_method%3Dplain%26use_ms_for_expiry%3Dtrue&client_id=AdobeStockContributor1&scope=AdobeID%2Copenid%2Ccreative_cloud%2Ccreative_sdk%2Ccc_private%2Cgnav%2Csao.stock%2Cadditional_info.address.mail_to%2Cadditional_info.roles%2Cread_organizations%2Cread_pc.stock%2Csao.cce_private%2Cpps.read%2Csecurity_phone.status.r%2Cportfolio.sdk.import&relay=681b1aaa-4524-429d-a843-bd82c376f9b6&locale=en_US&flow_type=code&dctx_id=v%3A2%2Cs%2Cad62dff0-679d-11f0-ae3d-077325bce27&idp_flow_type=login&ab_test=welcome-back&s_p=google%2Cfacebook&response_type=code&code_challenge_method=plain&redirect_uri=https%3A%2F%2Fcontributor.stock.adobe.com%2F%3Fisa0%253D1&use_ms_for_expiry=true#/"
           $chromePath = "C:\Program Files\Google\Chrome\Application\chrome.exe"
           $wshell = New-Object -ComObject WScript.Shell
           $shortcut = $wshell.CreateShortcut("C:\Users\Public\Desktop\Adobe Stock.lnk")
@@ -246,7 +244,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $startupDir
 
           # Script ini akan menyuntikkan settingan XML & Optimasi HKCU langsung ke user admin saat login
-          $batContent = @"
+          $batContent = @'
           @echo off
           timeout /t 2 /nobreak >nul
 
@@ -266,48 +264,127 @@ jobs:
 
           del "%~f0"
           exit
-          "@
+          '@
           Set-Content -Path "$startupDir\launch_apps.bat" -Value $batContent
 
-      - name: Start Bore Tunnel & Send to Google Sheets
+      - name: Install Tailscale, Kirim ke Google Sheets & Pantau Sisa Waktu
         shell: pwsh
+        env:
+          TAILSCALE_KEY: ${{ secrets.TAILSCALE_KEY }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           $WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbwUXd6ZVeLkZULzI7QHibFUD9y4OnYRNG-jSrD56E7KrDWwmwX1Uq0Js-cEld2eu6Ok/exec"
           $USER = "admin"
-          $lastFullAddress = ""
 
-          $psi = New-Object System.Diagnostics.ProcessStartInfo
-          $psi.FileName = ".\bore\bore.exe"
-          $psi.Arguments = "local 3389 --to bore.pub"
-          $psi.UseShellExecute = $false
-          $psi.RedirectStandardOutput = $true
-          $process = [System.Diagnostics.Process]::Start($psi)
+          if ([string]::IsNullOrWhiteSpace($env:TAILSCALE_KEY)) {
+            Write-Error "TAILSCALE_KEY masih kosong! Tambahkan dulu di Settings -> Secrets and variables -> Actions."
+            exit 1
+          }
 
-          while (!$process.HasExited) {
-              $line = $process.StandardOutput.ReadLine()
-              if ($line) { Write-Host "[bore] $line" }
-              if ($line -match "(?:listening at|remote forwarding at) (bore\.pub:\d+)") {
-                  $fullAddress = $matches[1]
-                  $portOnly = $fullAddress.Split(':')[1]
+          Write-Host "Mengunduh & menginstall Tailscale..."
+          Invoke-WebRequest -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile "tailscale.msi"
+          Start-Process msiexec.exe -ArgumentList "/i tailscale.msi /qn /norestart" -Wait
+          Start-Sleep -Seconds 5
 
-                  if ($fullAddress -ne $lastFullAddress) {
-                      $lastFullAddress = $fullAddress
-                      Write-Host "Tunnel aktif di $fullAddress, mengirim ke Google Sheets..."
+          $tsExe = "${Env:ProgramFiles}\Tailscale\tailscale.exe"
+          if (-not (Test-Path $tsExe)) { $tsExe = "${Env:ProgramFiles(x86)}\Tailscale\tailscale.exe" }
 
-                      $payload = @{
-                          host         = "bore.pub"
-                          port         = $portOnly
-                          full_address = $fullAddress
-                          username     = $USER
-                      } | ConvertTo-Json -Compress
+          Write-Host "Menghubungkan ke jaringan Tailscale..."
+          & $tsExe up --authkey="$env:TAILSCALE_KEY" --hostname="rdp-tunnel-2" --unattended --accept-routes
 
-                      try {
-                          $resp = Invoke-RestMethod -Uri $WEBHOOK_URL -Method Post -Body $payload -ContentType "application/json" -TimeoutSec 15
-                          Write-Host "Status Google Sheets: $resp"
-                      } catch {
-                          Write-Host "Gagal mengirim ke Google Sheets: $_"
-                      }
-                  }
+          $tsIp = ""
+          for ($i = 0; $i -lt 15; $i++) {
+            Start-Sleep -Seconds 2
+            $rawIp = & $tsExe ip -4 2>$null
+            if ($rawIp) {
+              $candidate = ($rawIp | Select-Object -First 1).Trim()
+              if ($candidate -match '^100\.') {
+                $tsIp = $candidate
+                break
               }
-              Start-Sleep -Milliseconds 200
+            }
+          }
+
+          if ([string]::IsNullOrEmpty($tsIp)) {
+            Write-Error "Gagal mendapatkan IP Tailscale. Periksa kembali TAILSCALE_KEY Anda."
+            exit 1
+          }
+
+          Write-Host "========================================================"
+          Write-Host "TAILSCALE AKTIF!"
+          Write-Host "IP Tailscale : $tsIp"
+          Write-Host "Hostname     : rdp-tunnel-2"
+          Write-Host "Username     : $USER"
+          Write-Host "========================================================"
+
+          Write-Host "Mengirim IP Tailscale ke Google Sheets (Akun1 / Sheet1)..."
+          $payload = @{
+            slot         = "akun1"
+            host         = $tsIp
+            port         = "3389"
+            full_address = $tsIp
+            username     = $USER
+            password     = "WindowsRDP2026@"
+          } | ConvertTo-Json -Compress
+
+          try {
+            $resp = Invoke-RestMethod -Uri $WEBHOOK_URL -Method Post -Body $payload -ContentType "application/json" -TimeoutSec 15
+            Write-Host "Status Google Sheets: $resp"
+          } catch {
+            Write-Host "Gagal mengirim ke Google Sheets: $_"
+          }
+
+          # === AMBIL WAKTU MULAI REAL DARI SERVER GITHUB ===
+          $startUtc = (Get-Date).ToUniversalTime()
+          $timeSource = "Runner Local (Fallback)"
+          try {
+            $headers = @{ "User-Agent" = "GitHub-Actions-Monitor" }
+            if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $env:GH_TOKEN" }
+            $apiUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            $runInfo = Invoke-RestMethod -Uri $apiUrl -Headers $headers -TimeoutSec 10
+            if ($runInfo.run_started_at) {
+              if ($runInfo.run_started_at -is [DateTime]) {
+                $startUtc = $runInfo.run_started_at.ToUniversalTime()
+              } else {
+                $startUtc = [DateTimeOffset]::Parse([string]$runInfo.run_started_at).UtcDateTime
+              }
+              $timeSource = "GitHub Server API (Real)"
+            }
+          } catch {
+            Write-Host "Info: Gagal membaca API waktu GitHub ($_)"
+          }
+
+          $maxLimitMinutes = 360
+          $startWita = $startUtc.AddHours(8)
+          $limit6JamWita = $startWita.AddMinutes($maxLimitMinutes)
+
+          Write-Host ""
+          Write-Host "========================================================"
+          Write-Host "MONITOR WAKTU REAL GITHUB ACTIONS (WITA)"
+          Write-Host "--------------------------------------------------------"
+          Write-Host "Sumber Waktu     : $timeSource"
+          Write-Host "Run ID           : #$env:GITHUB_RUN_NUMBER ($env:GITHUB_RUN_ID)"
+          Write-Host "Mulai Real       : $($startWita.ToString('dd/MM/yyyy HH:mm:ss')) WITA"
+          Write-Host "Batas Mati 6 Jam : $($limit6JamWita.ToString('dd/MM/yyyy HH:mm:ss')) WITA"
+          Write-Host "========================================================"
+          Write-Host ""
+
+          # === KEEP ALIVE SELAMA 355 MENIT ===
+          $lastLogMinute = -5
+          while (((Get-Date).ToUniversalTime() - $startUtc).TotalMinutes -lt 355) {
+            $nowUtc = (Get-Date).ToUniversalTime()
+            $nowWita = $nowUtc.AddHours(8)
+
+            $elapsedMins = [math]::Max(0, [math]::Floor(($nowUtc - $startUtc).TotalMinutes))
+            $sisa6JamMins = [math]::Max(0, $maxLimitMinutes - $elapsedMins)
+
+            if (($elapsedMins - $lastLogMinute) -ge 5) {
+              $lastLogMinute = $elapsedMins
+              $eJ = [math]::Floor($elapsedMins / 60);  $eM = $elapsedMins % 60
+              $rJ = [math]::Floor($sisa6JamMins / 60); $rM = $sisa6JamMins % 60
+
+              Write-Host "[$($nowWita.ToString('HH:mm:ss')) WITA] Jalan: ${eJ}j ${eM}m | Sisa Batas 6 Jam: ${rJ}j ${rM}m"
+            }
+
+            Start-Sleep -Seconds 15
           }
